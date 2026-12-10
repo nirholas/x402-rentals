@@ -4,7 +4,7 @@ Operating notes for AI coding agents (Claude Code, Codex, Cursor, Copilot and ot
 
 ## What this repository is
 
-Time-slot rental server for courts, rooms, and equipment - reserve and pay per block with x402
+An Express service (TypeScript, port 4024) that rents time blocks of courts, rooms and equipment over x402. `GET /quote` ($0.001) returns a signed, time-limited price and `POST /reserve` ($0.02) returns the access code, window, terms and an ICS invite. Browsing, cancelling and lookups are free. Every 402 offers USDC on Base and on Solana. Reservations live in `data/rentals.json`. There is no test suite.
 
 - Homepage: https://nirholas.github.io/x402-rentals/
 - Source: https://github.com/nirholas/x402-rentals
@@ -13,14 +13,16 @@ Time-slot rental server for courts, rooms, and equipment - reserve and pay per b
 
 ## Repository layout
 
-- `config/`
-- `docs/`
-- `examples/`
-- `public/`
-- `src/`
-- `README.md`
-- `LICENSE`
-- `package.json`
+- `src/server.ts`: routes, prices (`PRICES`) and the paywall wiring
+- `src/payments.ts`: dual-rail 402 challenge, facilitators, verify before the handler and settle after a `2xx`
+- `src/service.ts`: inventory, quotes, reservations, cancellation (all validation lives here)
+- `src/sign.ts`, `src/store.ts`: HMAC signing and the JSON file store
+- `src/schemas.ts`: route schemas published in the 402; mirror `openapi.json`
+- `src/checkout.ts`, `src/ics.ts`: Solana browser checkout mount and the calendar invite
+- `config/inventory.json`: venue, hours, items, rates and policy
+- `public/`: served by the app (`index.html`, `openapi.json`, `.well-known/x402`)
+- `docs/`: the GitHub Pages site (served from `main` `/docs`, `.nojekyll`, so `.md` files are served raw)
+- `examples/`, `plugins/`, `vendor/bigint-buffer` (patched dependency, see `overrides`)
 
 ## Setup
 
@@ -36,9 +38,13 @@ npm install
 | start | `npm start` |
 | build | `npm run build` |
 
-Run the test and lint commands above before you consider a change finished. If a command fails on code you did not touch, say so in your report instead of silently skipping it.
+There is no test or lint script: run `npm run build` (tsc) before you consider a change finished. If a command fails on code you did not touch, say so in your report instead of silently skipping it.
 
 ## Conventions
+
+- Keep `openapi.json`, `public/openapi.json`, `skill.md`, `public/.well-known/x402`, `docs/api.md` and `src/schemas.ts` consistent when a route or field changes.
+- A payment must only settle after the handler succeeded. Validation errors have to stay 4xx so they never charge the payer.
+- Node range is `^22.20.0 || >=24.5.0` (`engines`).
 
 - TypeScript runs in strict mode; do not loosen `tsconfig.json` to make an error go away.
 - `.env` files are gitignored; never commit credentials, and read configuration from environment variables.

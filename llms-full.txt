@@ -1,77 +1,56 @@
 # x402-rentals
 
-> Time-slot rental server for courts, rooms, and equipment: reserve and pay per block with x402
+> Self-hosted TypeScript server that rents courts, rooms and equipment by the block: agents quote and reserve in USDC on Base or Solana over x402 and get the access code back.
 
 # x402-rentals
 
-**Rent it by the block, get the code back**: a self-hosted rental server for
-courts, rehearsal rooms, meeting rooms, and equipment, payable with
-[x402](https://x402.org) micropayments. Browsing the calendar is **free**. $0.001
-buys a **signed, time-limited quote** for an exact window; $0.02 reserves it and
-returns the gate, door, or locker code: plus the window, the pricing breakdown,
-the terms, and a calendar invite: in the same HTTP response.
+x402-rentals is a self-hosted Express server (TypeScript) that sells time-slot rentals for courts, rooms and equipment over [x402](https://x402.org), the HTTP 402 payment protocol, so AI agents and people can quote and reserve a block by paying USDC on Base or Solana. Browsing the calendar is free. `GET /quote` costs $0.001 and returns a signed, time-limited price for an exact window. `POST /reserve` costs $0.02 and returns the gate, door or locker code, the window, the price breakdown, the terms and a calendar invite in the same HTTP response.
 
-[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![x402](https://img.shields.io/badge/payments-x402%20%C2%B7%20USDC-0052ff.svg)](https://x402.org)
-[![rails](https://img.shields.io/badge/rails-Base%20%2B%20Solana-14f195.svg)](#how-x402-works)
-[![Docs](https://img.shields.io/badge/docs-GitHub%20Pages-0052ff.svg)](https://nirholas.github.io/x402-rentals/)
+It sells inventory you describe in `config/inventory.json` (the shipped file is a demo venue: two tennis courts, a rehearsal studio, a meeting room, an espresso cart and a PA rig). It does not talk to any lock hardware: the server generates and revokes the access codes and remembers who holds which, and wiring those codes into a real lock is yours to build.
 
-## Why x402 for this
+## Install and run
 
-Renting a court for an hour is a $10 transaction wrapped in a $0 relationship:
-nobody wants an account, a card on file, or a booking platform's cut for that.
-x402 makes the transaction the whole relationship: a wallet pays, gets a signed
-price, pays again, and walks away with a code that opens the gate. Splitting
-**quote** from **reserve** matters for agents in particular: an agent can obtain a
-binding, itemised price (peak blocks flagged) and show it to a human *before*
-committing, and the signature means the server can't quietly re-price between the
-two calls.
-
-## Quickstart
+Requires Node `^22.20.0 || >=24.5.0` and npm.
 
 ```bash
 git clone https://github.com/nirholas/x402-rentals
-cd x402-rentals && npm install
-
-# your venue, hours, items, rates and terms live in config/inventory.json
-npm run dev
+cd x402-rentals
+npm install
+cp .env.example .env   # optional, but read "Payment rails" below before you expose it
+npm run dev            # http://localhost:4024
 ```
 
-The server ships with the suite's public receive addresses so it runs out of the
-box. Set `PAY_TO_ADDRESS` (Base) and `SOLANA_PAY_TO_ADDRESS` (Solana) in `.env`
-to receive the payments yourself.
+Browsing is free, and an unpaid call to a paid route returns the 402 challenge:
 
-Then, in another terminal, run the full agent flow (browse → quote → reserve →
-cancel):
+```bash
+curl -s "http://localhost:4024/inventory?item=court-1&days=1" | head -c 400
+curl -si "http://localhost:4024/quote?item=court-1&date=2026-12-20&start=18:00&blocks=2"
+```
+
+The second call answers `402 Payment Required` with `{"x402Version":1,"error":"X-PAYMENT header is required","accepts":[...]}`. `accepts` holds one entry per rail, each with `maxAmountRequired` (`"1000"` is $0.001 in USDC base units), `asset`, `payTo` and `resource`.
+
+To run the whole agent flow (browse, quote, reserve, cancel) with a funded Base Sepolia wallet, start the server and run this in another terminal. Testnet USDC comes from [faucet.circle.com](https://faucet.circle.com). Open <http://localhost:4024> for the human checkout page.
 
 ```bash
 PRIVATE_KEY=0xFundedBaseSepoliaKey npm run client
 ```
 
-Fund the client wallet with testnet USDC at
-[faucet.circle.com](https://faucet.circle.com). Open <http://localhost:4024> for
-the human checkout demo.
-
 ## API
 
 | Route | Price | What you get back |
 |---|---|---|
-| `GET /inventory` | free | Rentable items + calendars: rates, peak hours, min/max blocks, access type, terms, busy windows, free block starts |
-| `GET /quote` | $0.001 | Signed, time-limited price: per-block `lines` with peak flags, `total` + `totalAtomicUSDC`, `available`, `terms`, `expiresAt`, HMAC `signature` |
+| `GET /inventory` | free | Rentable items and calendars: rates, peak hours, min and max blocks, access type, terms, busy windows, free block starts |
+| `GET /quote` | $0.001 | Signed, time-limited price: per-block `lines` with peak flags, `total` and `totalAtomicUSDC`, `available`, `terms`, `expiresAt`, HMAC `signature` |
 | `POST /reserve` | $0.02 | `{rentalId, accessCode, accessNote, window, pricing, terms, cancelToken, quoteId, ics (base64 invite), signature}` |
 | `POST /cancel/:id` | free (auth: `cancelToken`) | Signed cancellation: block released, access code revoked |
 | `GET /rentals/:id` | free (auth: `cancelToken`) | The rental, including its access code |
-| `GET /info`, `GET /health`, `GET /.well-known/x402` | free | Venue profile / liveness / machine-readable payment manifest |
+| `GET /info`, `GET /health`, `GET /.well-known/x402` | free | Venue profile, liveness, machine-readable payment manifest |
 
-Full reference: [docs/api.md](docs/api.md) · [openapi.json](openapi.json)
+Full reference: [docs/api.md](docs/api.md) and [openapi.json](openapi.json).
 
 ## The block model
 
-Time is sold in fixed blocks (30 minutes by default, `blockMinutes` in the
-config). Each item declares `minBlocks` / `maxBlocks`, a `ratePerBlock`, and
-optionally a higher `peakRatePerBlock` inside `peakHours`. A window must start on
-the block grid and sit inside the venue's opening hours for that day: the quote
-tells you exactly which blocks priced at which rate:
+Time is sold in fixed blocks (30 minutes by default, `blockMinutes` in the config). Each item declares `minBlocks` and `maxBlocks`, a `ratePerBlock`, and optionally a higher `peakRatePerBlock` inside `peakHours`. A window must start on the block grid and sit inside the venue's opening hours for that day, and the quote lists which blocks priced at which rate:
 
 ```json
 "lines": [
@@ -83,123 +62,106 @@ tells you exactly which blocks priced at which rate:
 
 ## Signed quotes
 
-The quote's `signature` is HMAC-SHA256 over its canonical JSON. Echo the whole
-quote back into `POST /reserve` and the server re-verifies it *and* re-prices the
-window:
+The quote's `signature` is HMAC-SHA256 over its canonical JSON. Echo the whole quote back into `POST /reserve` and the server re-verifies it and re-prices the window:
 
-- altered `total` → `403 BAD_QUOTE_SIGNATURE`
-- genuine price change → `409 PRICE_CHANGED`
-- past `expiresAt` → `409 QUOTE_EXPIRED`
+- altered `total` or any other signed field: `403 BAD_QUOTE_SIGNATURE`
+- the window now prices differently: `409 PRICE_CHANGED`
+- past `expiresAt`: `409 QUOTE_EXPIRED`
 
-So a client cannot lower the price it was quoted, and a venue cannot silently
-raise it. Reserving without a quote is allowed too: the server just prices the
-window at request time.
+Reserving without a quote is allowed: the server prices the window at request time.
 
-## How x402 works
+## Payment rails
 
-**Pay in USDC on Base or Solana: your client picks the rail.**
+Every paid route answers an unpaid request with a `402` whose `accepts[]` has one entry per configured rail, and the client picks one: USDC on Base (EIP-3009 `transferWithAuthorization`) or USDC on Solana (SPL `transferChecked`). The client retries with the `X-PAYMENT` header. The server verifies with that rail's facilitator before running the handler, and settles only after the handler returned `2xx`, putting the receipt in `X-PAYMENT-RESPONSE`. A failed reservation (`409 WINDOW_TAKEN`, a bad body, a closed day) is a 4xx and never settles, so the payer is not charged. If settlement fails after a reservation was stored, the reservation is rolled back and the response is `402`.
 
-1. Client calls a paid route with no payment → server answers **`402 Payment
-   Required`** with an `accepts[]` array holding **both rails**: USDC on Base
-   (`base-sepolia` by default) and USDC on Solana, each with amount, token
-   address, and recipient.
-2. Client picks one and signs: EVM: an EIP-3009 `transferWithAuthorization`;
-   Solana: an SPL `transferChecked`: then retries with the **`X-PAYMENT`**
-   header.
-3. The facilitator for that rail **verifies and settles** on the chosen chain:    x402.org's for Base, PayAI's for Solana (each overridable by env; no public
-   facilitator settles both).
-4. Server responds **`200`** with the purchased artifact in the body and a
-   settlement receipt in **`X-PAYMENT-RESPONSE`**.
+What the defaults really do (`src/payments.ts`, checked 2026-12-10):
 
-Settlement is deliberately last: the payment only settles when the route returns
-`2xx`, so a window taken between the client's quote and its reservation returns
-`409 WINDOW_TAKEN` and never charges the payer.
+- **Base** defaults to `base-sepolia` (testnet) with the facilitator `https://x402.org/facilitator`. `NETWORK=base` switches to mainnet.
+- **Solana** defaults to **mainnet** (`solana`), with the facilitator `https://facilitator.payai.network`. Only the exact value `SOLANA_NETWORK=devnet` selects `solana-devnet`; any other value, including `mainnet-beta`, means mainnet.
+- A default install therefore offers a testnet Base rail next to a mainnet Solana rail. A client that pays the Solana entry moves real USDC to `SOLANA_PAY_TO_ADDRESS`, which defaults to a public receive address of the suite, not yours. Set both `PAY_TO_ADDRESS` and `SOLANA_PAY_TO_ADDRESS` before you expose the server. The startup banner prints a note while the defaults are active.
+- The two facilitators are not interchangeable. `https://x402.org/facilitator/supported` lists only test networks (Base Sepolia, Solana devnet and a few others). `https://facilitator.payai.network/supported` lists x402 v1 `exact` for `base`, `base-sepolia`, `solana` and `solana-devnet` (and other EVM chains). This server speaks x402 v1 and sends the payment to the facilitator for its rail, so for Base mainnet set `NETWORK=base` and `FACILITATOR_URL=https://facilitator.payai.network` (or another facilitator whose `/supported` lists `base`). Check `/supported` of the facilitator you choose before going live.
+- The Solana 402 entry carries `extra: { rpcUrl }` and no `extra.feePayer`. x402 1.x SVM clients read the fee payer from `extra.feePayer` (see `dist/cjs/client/index.js` in `x402@1.2.0`, `createTransferTransactionMessage`), and PayAI publishes its fee payer in `/supported`. A stock x402 client may therefore be unable to build a Solana payment from this challenge. The browser checkout builds the transaction through `/api/x402-checkout` instead. Verify your own Solana client against a testnet setup before relying on the rail.
 
-No API keys, no invoices, no minimums: each request pays for itself. Raw
-wire-level walkthrough: [examples/curl.md](examples/curl.md).
+## Configuration
 
-**Two prices, stated plainly.** The x402 charge on `POST /reserve` is a flat
-$0.02 booking fee. The `total` in the quote is what the venue bills for the time
-itself, on its own terms. Both appear in the artifact so there is no ambiguity.
+Copy `.env.example` to `.env`. Everything is optional.
 
-## Real backend / configuration
+| Variable | Default | Meaning |
+|---|---|---|
+| `PAY_TO_ADDRESS` | suite public Base address | USDC receive address on Base |
+| `SOLANA_PAY_TO_ADDRESS` | suite public Solana address | USDC receive address on Solana |
+| `NETWORK` | `base-sepolia` | `base-sepolia` or `base` |
+| `SOLANA_NETWORK` | mainnet (`solana`) | `devnet` selects `solana-devnet` |
+| `FACILITATOR_URL` | `https://x402.org/facilitator` | Facilitator for the Base rail |
+| `SOLANA_FACILITATOR_URL` | `https://facilitator.payai.network` | Facilitator for the Solana rail |
+| `SOLANA_RPC_URL` | public mainnet or devnet RPC | Advertised to Solana clients and used by the browser checkout |
+| `SOLANA_DEVNET_RPC_URL` | none | Devnet RPC for the browser checkout |
+| `SIGNING_SECRET` | `x402-rentals-dev-secret-do-not-use-in-prod` | HMAC key for quotes, artifacts and cancel tokens |
+| `PUBLIC_BASE_URL` | request host | Origin used in the `resource` field of 402 challenges behind a proxy |
+| `PORT` | `4024` | Listen port |
+| `DATA_DIR` | `data` | Folder for `rentals.json` (file store, no database) |
+| `INVENTORY_CONFIG` | `config/inventory.json` | Venue, hours, items, rates, policy |
 
-This server sells **real inventory you configure**: there are no fixtures and no
-external API keys:
+**Set `SIGNING_SECRET` in production.** The default is written in this repository, and `.env.example` ships `change-me-to-a-long-random-string`, which is just as public. The same key signs the quotes and the `cancelToken` (the first 32 hex characters of an HMAC over the rental id), so with a known key anyone who learns a `rentalId` can derive its token, read the access code through `GET /rentals/:id` and cancel it.
 
-- `config/inventory.json`: your venue profile, opening hours, block size,
-  rentable items (rates, peak windows, block limits, access type, terms), booking
-  window, quote validity, and policy.
-- Reservations persist to `data/rentals.json` (file-based, no database).
-- `SIGNING_SECRET`: set in production; it signs quotes, rentals, cancellations
-  and cancel tokens. The quote signature is load-bearing, not decorative.
-- `PUBLIC_BASE_URL`: set behind a proxy so 402 `resource` URLs are correct.
-- Payment addresses: `PAY_TO_ADDRESS` (Base) and `SOLANA_PAY_TO_ADDRESS`
-  (Solana). Both default to the suite's public receive addresses so the demo runs
-  unconfigured: the server prints a reminder while the defaults are active.
-- Facilitators are per-rail: `FACILITATOR_URL` (EVM, default x402.org) and
-  `SOLANA_FACILITATOR_URL` (Solana, default PayAI). No public facilitator settles
-  both chains.
-- Mainnet: `NETWORK=base` + a production EVM `FACILITATOR_URL`. Solana defaults
-  to mainnet; `SOLANA_NETWORK=devnet` switches it. Use a dedicated
-  `SOLANA_RPC_URL` in production.
-
-**Access codes are generated and revoked here; issuing them to your actual lock
-hardware is the integration you own.** The server is the source of truth for who
-holds which code for which window.
-
-All variables: [.env.example](.env.example)
+Reservations persist to `data/rentals.json`. Two prices appear in every artifact: the x402 charge on `POST /reserve` is a flat $0.02 booking fee, and the `total` in the quote is what the venue bills for the time itself. The server never collects that `total`.
 
 ## Human checkout
 
-`public/index.html` is a booking-grid checkout: pick an item, date, and length;
-tap a free block; buy the signed quote and read the per-block breakdown before
-committing; reserve with the drop-in
-[`@three-ws/x402-payment-modal`](https://www.npmjs.com/package/@three-ws/x402-payment-modal)
-(loaded from CDN) and the gate code appears on screen. The modal reads the
-dual-rail 402 and offers **Phantom/Solflare/Backpack on Solana or MetaMask on
-Base** automatically. It also brings **SIWX wallet re-entry** (a wallet that
-already paid signs back in instead of reconnecting) and **client-side spending
-caps** (per-call / hourly / daily), so a regular doesn't re-approve every
-booking.
+`public/index.html` is a booking-grid checkout: pick an item, date and length, tap a free block, buy the signed quote, reserve with the [`@three-ws/x402-payment-modal`](https://www.npmjs.com/package/@three-ws/x402-payment-modal) drop-in (loaded from a CDN) and the gate code appears on screen. The modal reads the 402 and offers Phantom, Solflare or Backpack on Solana, or MetaMask on Base.
 
-The Solana browser path needs one small server route: Phantom signs serialized
-transactions, so the SPL transfer has to be built somewhere. `src/checkout.ts`
-mounts the package's own Express adapter at `/api/x402-checkout`; if the optional
-peer deps aren't installed, that path degrades and the Base path keeps working.
-Agent clients build their own transaction and never touch it.
+The Solana browser path needs one server route, because Phantom signs serialized transactions and the SPL transfer has to be built somewhere. `src/checkout.ts` mounts the package's Express adapter at `/api/x402-checkout`. If that package or its optional peer dependencies are missing, the path is disabled with a warning and the Base path keeps working.
 
 ## For AI agents
 
-- **[skill.md](skill.md)**: agent-facing service description (endpoints, prices,
-  schemas, both payment rails).
-- **[/.well-known/x402](public/.well-known/x402)**: machine-readable manifest
-  served by the app; indexable by [x402scan.com](https://x402scan.com), the x402
-  Bazaar, and [agentic.market](https://agentic.market). Deploy publicly and
-  submit your base URL to be discovered.
-- **MCP**: wrap the endpoints as Claude tools in ~90 lines: see
-  [examples/mcp-tool.md](examples/mcp-tool.md).
-- **Client**: [examples/agent-client.ts](examples/agent-client.ts) is the
-  complete browse-quote-reserve-cancel loop via `x402-fetch`, including a
-  tampered-quote rejection, with the Solana alternative documented inline.
-- Agent guide: [docs/agents.md](docs/agents.md)
+- [skill.md](skill.md): agent-facing description of the endpoints, prices, schemas and both rails.
+- [/.well-known/x402](public/.well-known/x402): payment manifest served by the app, for indexers such as [x402scan.com](https://x402scan.com) and [agentic.market](https://agentic.market). Deploy publicly and submit your base URL to be discovered.
+- [examples/mcp-tool.md](examples/mcp-tool.md): wrap the endpoints as Claude tools.
+- [examples/agent-client.ts](examples/agent-client.ts): the browse, quote, reserve and cancel loop with `x402-fetch` on the Base rail, including a tampered-quote rejection.
+- [docs/agents.md](docs/agents.md): agent guide. Coding agents: see [AGENTS.md](AGENTS.md).
+
+## FAQ
+
+### What is x402-rentals?
+
+A TypeScript Express server that rents time blocks of courts, rooms and equipment and charges per request over x402. It stores reservations in a JSON file and returns an access code, not a lock integration.
+
+### How much does it cost to use?
+
+Browsing `/inventory`, cancelling and looking up a rental are free. `GET /quote` is $0.001 and `POST /reserve` is $0.02, both in USDC (the prices are the `PRICES` constant in `src/server.ts`). The rental `total` in the quote is separate and is not collected by x402.
+
+### Which chains and wallets work?
+
+USDC on Base (`base-sepolia` by default, `base` with `NETWORK=base`) and on Solana (mainnet by default, `solana-devnet` with `SOLANA_NETWORK=devnet`). Agents use any x402 v1 client. People use the bundled checkout page with MetaMask on Base or Phantom, Solflare or Backpack on Solana.
+
+### Am I charged if the slot is taken?
+
+No. The payment is verified first and settled only when the handler answers `2xx`. A taken window (`409 WINDOW_TAKEN`), an expired quote, a missing `name` or a closed day are 4xx responses and do not settle. A quote for a window that is already booked is a `200` with `available: false`, so that quote is charged.
+
+### Does cancelling refund the x402 fee?
+
+The server does not send refunds. `POST /cancel/:id` releases the block, revokes the code and returns `refundable: true` when the cancellation is at least `freeCancellationHours` (1 by default) before the start. That flag is information for the venue operator, and moving money back is a step you would add.
+
+### How do I put my own venue in?
+
+Edit `config/inventory.json` (or point `INVENTORY_CONFIG` at another file): venue profile, opening hours per weekday, `blockMinutes`, `bookingWindowDays`, `quoteValidMinutes`, the items with rates, peak hours, block limits, access type and terms, and the policy text. The server refuses to start if the file is missing or has no items.
+
+### How do I move it to mainnet?
+
+Set your own `PAY_TO_ADDRESS`, `SOLANA_PAY_TO_ADDRESS` and `SIGNING_SECRET`, then `NETWORK=base` with a facilitator whose `/supported` lists `base` (see "Payment rails"). Solana is already on mainnet by default. Use a dedicated `SOLANA_RPC_URL`, because the public RPC is rate limited. Run the server in the venue's timezone: dates and times are interpreted in the server's local time.
+
+### Is it published to npm?
+
+No. Run it from a clone. The repo also ships a Claude Code plugin with a skill for its routes in `plugins/x402-rentals`.
 
 ## Docs
 
-Site: **<https://nirholas.github.io/x402-rentals/>** · [Tutorial](docs/tutorial.md)
-· [API reference](docs/api.md) · [For agents](docs/agents.md)
-
-Part of the [x402 Suite](https://github.com/nirholas/x402-suite).
+Site: <https://nirholas.github.io/x402-rentals/>. [Tutorial](docs/tutorial.md), [API reference](docs/api.md), [For agents](docs/agents.md). Part of the [x402 Suite](https://github.com/nirholas/x402-suite).
 
 ## Support
 
-Questions, integration help, or a bug report: **nichxbt@gmail.com**: or open an
-[issue](https://github.com/nirholas/x402-rentals/issues).
+Questions, integration help or a bug report: **nichxbt@gmail.com** or open an [issue](https://github.com/nirholas/x402-rentals/issues).
 
 ## License
 
 [Apache-2.0](LICENSE)
-
-## Star History
-
-[![Star History Chart](https://api.star-history.com/svg?repos=nirholas/x402-rentals&type=Date)](https://www.star-history.com/#nirholas/x402-rentals&Date)
