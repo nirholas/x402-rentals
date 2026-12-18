@@ -175,44 +175,51 @@ Errors: `404 NOT_FOUND`, `403 BAD_CANCEL_TOKEN`, `409 ALREADY_CANCELLED`.
 answers an unpaid request with a `402` whose `accepts` array carries both rails;
 choose the one your wallet can settle and ignore the other.
 
-- Protocol: [x402](https://x402.org) (HTTP 402 Payment Required), `x402Version: 1`, scheme `exact`
-- **EVM rail** — network `base-sepolia` (default; `NETWORK=base` for mainnet), asset USDC
-  (`0x036CbD53842c5426634e7929541eC2318f3dCF7e` on base-sepolia), payTo
+- Protocol: [x402](https://x402.org) (HTTP 402 Payment Required), `x402Version: 2`, scheme `exact`
+- **EVM rail** — network `eip155:84532` (Base Sepolia, default; `NETWORK=base` for `eip155:8453` Base
+  mainnet), asset USDC (`0x036CbD53842c5426634e7929541eC2318f3dCF7e` on Base Sepolia), payTo
   `0x40252CFDF8B20Ed757D61ff157719F33Ec332402`
-- **Solana rail** — network `solana` (`SOLANA_NETWORK=devnet` for `solana-devnet`), asset USDC
-  (`EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`), payTo
-  `WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW`
-- Facilitators (one per rail): EVM `https://x402.org/facilitator` (`FACILITATOR_URL`), Solana `https://facilitator.payai.network` (`SOLANA_FACILITATOR_URL`)
-- Flow: call the route → receive `402` + `accepts[]` → sign the USDC payment for one rail
-  (EVM: EIP-3009 `transferWithAuthorization`; Solana: SPL `transferChecked`) → retry with the
-  `X-PAYMENT` header → receive `200` + the artifact in the body + an
-  `X-PAYMENT-RESPONSE` settlement receipt naming the rail and transaction.
-- Clients: `x402-fetch` (EVM), `@three-ws/x402-payment-modal` (browser, both rails),
-  or any x402-compatible client.
+- **Solana rail** — network `solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1` (Solana Devnet, default;
+  follows `NETWORK`, so `solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp` mainnet next to Base), asset USDC
+  (`4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU` on Devnet), payTo
+  `WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW`; `extra.feePayer` is the facilitator account
+  that pays the SOL fee
+- Facilitator (one for both rails): `https://x402.org/facilitator` on testnets,
+  `https://facilitator.payai.network` on mainnet (`FACILITATOR_URL` overrides)
+- Flow: call the route → receive `402` + `PAYMENT-REQUIRED` header + `accepts[]` → sign the USDC
+  payment for one rail (EVM: EIP-3009 `transferWithAuthorization`; Solana: SPL `transferChecked`)
+  → retry with the `PAYMENT-SIGNATURE` header → receive `200` + the artifact in the body + a
+  `PAYMENT-RESPONSE` settlement receipt `{ success, transaction, network, payer }`.
+- Clients: `@x402/fetch` with `@x402/evm` / `@x402/svm` (agents), `@three-ws/x402-payment-modal`
+  (browser, both rails), or any x402 v2 client. A v1 `X-PAYMENT` payload gets a 402 asking for
+  `PAYMENT-SIGNATURE`.
 - Settlement happens only when the route returns `2xx`. A window taken between your quote
-  and your reservation returns `409 WINDOW_TAKEN` and costs you nothing.
+  and your reservation returns `409 WINDOW_TAKEN` and costs you nothing. If settlement fails,
+  the block is released and you get a `402` instead of the access code.
 
 **Note on the two prices.** The x402 charge for `POST /reserve` is a flat $0.02
 booking fee, separate from the rental `total` in the quote. The `total` is what
 the venue bills for the time itself, on its own terms — the artifact states both
 so there is no ambiguity.
 
-Example 402 body:
+Example 402 body (the `PAYMENT-REQUIRED` header carries the same object, base64):
 
 ```json
 {
-  "x402Version": 1,
-  "error": "X-PAYMENT header is required",
+  "x402Version": 2,
+  "error": "PAYMENT-SIGNATURE header is required",
+  "resource": { "url": "https://YOUR-DEPLOYMENT.example.com/reserve",
+    "description": "Reserve a time block…", "mimeType": "application/json" },
   "accepts": [
-    { "scheme": "exact", "network": "base-sepolia", "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
-      "payTo": "0x40252CFDF8B20Ed757D61ff157719F33Ec332402", "maxAmountRequired": "20000",
-      "resource": "https://YOUR-DEPLOYMENT.example.com/reserve", "mimeType": "application/json",
-      "maxTimeoutSeconds": 300, "description": "Reserve a time block…" },
-    { "scheme": "exact", "network": "solana", "asset": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-      "payTo": "WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW", "maxAmountRequired": "20000",
-      "resource": "https://YOUR-DEPLOYMENT.example.com/reserve", "mimeType": "application/json",
-      "maxTimeoutSeconds": 300, "description": "Reserve a time block…" }
-  ]
+    { "scheme": "exact", "network": "eip155:84532", "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+      "payTo": "0x40252CFDF8B20Ed757D61ff157719F33Ec332402", "amount": "20000",
+      "maxTimeoutSeconds": 300, "extra": { "name": "USDC", "version": "2" } },
+    { "scheme": "exact", "network": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1",
+      "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+      "payTo": "WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW", "amount": "20000",
+      "maxTimeoutSeconds": 300, "extra": { "feePayer": "<the facilitator's fee payer>" } }
+  ],
+  "extensions": { "bazaar": { "info": { "input": { … }, "output": { … } }, "schema": { … } } }
 }
 ```
 
